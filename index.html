@@ -66,6 +66,14 @@ a { color: var(--acc); }
 .star.on { color: var(--acc); }
 .badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 .badge { border-radius: 8px; padding: 2px 8px; font-size: 12px; background: var(--soft); color: var(--muted); }
+.rec-card { margin: 10px 0; padding: 12px; }
+.rec-card h3 { margin: 0; }
+.rec-head, .rec-row { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.rec-row { padding: 9px 0 2px; }
+.rec-avatar { display: grid; place-items: center; height: 32px; width: 32px; flex: 0 0 32px; border-radius: 50%; color: var(--acc); background: var(--soft); font-weight: 700; }
+.rec-name { flex: 1; overflow-wrap: anywhere; }
+.exact-map { display: inline-block; margin-top: 4px; }
+.exact-msg { color: var(--good); overflow-wrap: anywhere; }
 .badge.ok { background: var(--good-soft); color: var(--good); }
 .badge.warn { background: var(--warn-soft); color: var(--warn); }
 .info { padding: 4px 14px; margin: 10px 0; }
@@ -112,7 +120,7 @@ textarea.field { min-height: 70px; resize: vertical; }
 .note { border-radius: 12px; padding: 10px 12px; font-size: 14px; margin-top: 12px; background: var(--soft); }
 .note.warn { background: var(--warn-soft); color: var(--warn); }
 .note.ok { background: var(--good-soft); color: var(--good); }
-.msg { white-space: pre-wrap; font-size: 14px; background: var(--card); border: 1px dashed var(--line); border-radius: 12px; padding: 10px 12px; margin-top: 8px; }
+.msg { overflow-wrap: anywhere; white-space: pre-wrap; font-size: 14px; background: var(--card); border: 1px dashed var(--line); border-radius: 12px; padding: 10px 12px; margin-top: 8px; }
 .step { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
 .step button { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); font-size: 22px; }
 .step b { font-size: 20px; min-width: 40px; text-align: center; }
@@ -202,7 +210,7 @@ const TAGS = ['Outdoors', 'Sea view', 'Group-friendly', 'Kids welcome', 'Romanti
 const SYNCED_R_FIELDS = ['name', 'city', 'area', 'cuisine', 'price', 'method', 'bookingLink', 'platformId',
   'website', 'phone', 'whatsapp', 'policy', 'notes', 'wishlist', 'why', 'address', 'hours',
   'card', 'cardStatus', 'autoBooking', 'autoNotes', 'autoBook', 'meals', 'tags', 'visits', 'lastVisit',
-  'favourite', 'added', 'email'];
+  'favourite', 'added', 'email', 'exactMap'];
 const USER_R_FIELDS = ['myNotes', 'rating'];
 const USER_BOOKING_STATES = ['went', 'cancelled']; // outcomes only a user sets on a device
 const DEFAULT_NOTE = 'From your booking email';
@@ -537,6 +545,44 @@ async function api(path, opts = {}) {
 }
 const connected = () => !!(S.settings.appKey && baseUrl()) && !S.demo;
 const post = (path, b) => api(path, { method: 'POST', body: JSON.stringify(b) });
+const recKey = id => String(id).toLowerCase().replace(/-/g, '');
+let privateRecs = {}, recsAvailable = false, recWrite = false, recFetchSeq = 0;
+const recApi = body => post('/api/restaurants/recommendations', body);
+async function loadRecommendations() {
+  if (!connected()) return;
+  const seq = ++recFetchSeq;
+  try {
+    const out = await recApi({ action: 'list' });
+    if (seq === recFetchSeq) { privateRecs = out.items || {}; recsAvailable = true; }
+  } catch { /* Do not erase a previously loaded private list after a temporary failure. */ }
+}
+function recommendationsHtml(r) {
+  const entries = privateRecs[recKey(r.id)] || [];
+  if (!connected() || !/^[a-f0-9]{32}$/.test(recKey(r.id))) return '';
+  return `<section class="card rec-card" aria-label="Private recommendations">
+    <div class="rec-head"><h3>Recommended by</h3><button class="chip" data-act="rec-add" data-id="${esc(r.id)}">Add</button></div>
+    ${entries.map(x => `<div class="rec-row"><span aria-hidden="true" class="rec-avatar">${esc(Array.from(x.name)[0] || '')}</span><b class="rec-name">${esc(x.name)}${x.rating == null ? '' : ` · ${esc(x.rating)}/10`}</b><button class="chip" type="button" data-act="rec-remove" data-id="${esc(r.id)}" data-rec="${esc(x.id)}" aria-label="Remove recommendation by ${esc(x.name)}">×</button></div>`).join('')}
+    <p class="mu" style="margin:7px 0 0">${entries.length ? 'Separate from your score. Not included when you share this place.' : recsAvailable ? 'Name and rating stay private and separate from your score.' : 'Private recommendations are not loaded yet.'}</p>
+  </section>`;
+}
+function openRecommendation(id) {
+  if (!find(id)) return;
+  openSheet(`<h2>Add a recommendation</h2><p class="mu">This is their rating, not yours. It won't be shared when you recommend this place.</p>
+    <label class="lbl" for="recName">Recommended by</label><input class="field" id="recName" maxlength="60" autocomplete="off" placeholder="Name">
+    <label class="lbl" for="recRating">Their rating (optional)</label><input class="field" id="recRating" type="number" inputmode="numeric" min="1" max="10" step="1" placeholder="1–10">
+    <div class="actions"><button class="btn go" data-act="rec-save" data-id="${esc(id)}">Save</button><button class="btn" data-act="open" data-id="${esc(id)}">Cancel</button></div>`);
+}
+async function writeRecommendation(id, body) {
+  if (recWrite) return;
+  recWrite = true; ++recFetchSeq;
+  try {
+    const out = await recApi({ ...body, restaurantId: id }); ++recFetchSeq;
+    privateRecs = { ...privateRecs, [recKey(id)]: out.entries }; recsAvailable = true;
+    if ($('overlay').querySelector(`[data-id="${CSS.escape(id)}"]`)) openRestaurant(id);
+    toast(body.action === 'remove' ? 'Recommendation removed' : 'Recommendation saved privately');
+  } catch (e) { toast('Could not save recommendation: ' + e.message); }
+  finally { recWrite = false; }
+}
 
 async function loadList(quiet) {
   if (!connected()) return;
@@ -546,6 +592,7 @@ async function loadList(quiet) {
     if (out.truncated) throw new Error('The restaurant list could not be loaded in full, so nothing was replaced. Your places on this phone are unchanged.');
     const syncAt = Date.now(); S.restaurants = out.restaurants.map(r => ({ ...r, _syncAt: syncAt })); S.at = syncAt; S.status.list = { at: S.at, ok: true, message: '' };
     migrateTerraceTag();
+    await loadRecommendations();
     try { S.visits = (await post('/api/visits/list', {})).visits || []; } catch { /* the visit log may not be set up yet: keep the copy on this phone */ }
   } catch (e) { S.status.list = { at: Date.now(), ok: false, message: e.message }; }
   loading = false; save(); render();
@@ -680,9 +727,9 @@ const infoRow = (label, html) => `<div class="inf"><span class="mu">${label}</sp
 const yn = (v, yes, no) => v === 'Yes' ? `<b class="warnt">${yes}</b>` : v === 'No' ? `<b class="okt">${no}</b>` : '<span class="mu">Unknown</span>';
 function infoHtml(r) {
   const add = `<button class="chip" data-act="edit" data-id="${esc(r.id)}">Add</button>`;
-  const web = safeUrl(r.website), maps = mapsUrl(r);
+  const web = safeUrl(r.website), maps = mapsUrl(r), exact = exactMapUrl(r);
   return `<div class="card info">
-    ${infoRow('Address', r.address ? `${esc(r.address)} <a href="${esc(maps)}" target="_blank" rel="noopener">Map ↗</a>` : `<span class="mu">—</span> ${add}`)}
+    ${infoRow('Address', r.address || exact ? `${esc(r.address || '')}${r.address ? ' ' : ''}<a href="${esc(maps)}" target="_blank" rel="noopener">Map ↗</a>${exact ? '<br><span class="badge ok exact-map">✓ Exact place</span>' : ''}` : `<span class="mu">—</span> ${add}`)}
     ${infoRow('Phone', r.phone ? `<a href="tel:${esc(telDigits(r.phone))}">${esc(r.phone)}</a>` : `<span class="mu">—</span> ${add}`)}
     ${infoRow('Opening hours', r.hours ? esc(r.hours).replace(/\n/g, '<br>') : `<span class="mu">—</span> ${add}`)}
     ${web ? infoRow('Website', `<a href="${esc(web)}" target="_blank" rel="noopener">${esc(web.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''))} ↗</a>`) : ''}
@@ -706,8 +753,9 @@ function openRestaurant(id) {
       ${r.wishlist ? '' : `<button class="star ${r.favourite ? 'on' : ''}" data-act="star" data-id="${esc(id)}" data-sheet="1" aria-label="Favourite">★</button>`}</div>
     <div class="badges">${bookBadge(r)}${wishBadge(r)}${methodBadge(r)}${cardBadge(r)}${(r.meals || []).map(m => `<span class="badge">${esc(m)}</span>`).join('')}${(r.tags || []).map(t => `<span class="badge tag">${esc(t)}</span>`).join('')}</div>
     <div class="chips" style="margin:10px 0 2px"><button class="chip ${(r.tags || []).includes('Outdoors') ? 'on' : ''}" data-act="tagtoggle" data-id="${esc(id)}">☀ Outdoors</button></div>
-    ${r.wishlist ? `<div class="note warn">You have not been here yet${r.added ? ` · added ${esc(dateLabel(r.added))}` : ''}.${r.why ? `<br>${esc(r.why)}` : ''}</div>
-      <div class="seg">${['Want to try', 'Booked'].map(w => `<button class="${r.wishlist === w ? 'on' : ''}" data-act="wstatus" data-id="${esc(id)}" data-v="${w}">${w}</button>`).join('')}</div>` : ''}
+    ${r.wishlist ? `<div class="note warn">You have not been here yet${r.added ? ` · added ${esc(dateLabel(r.added))}` : ''}.${r.why ? `<br>${esc(r.why)}` : ''}</div>` : ''}
+    ${recommendationsHtml(r)}
+    ${r.wishlist ? `<div class="seg">${['Want to try', 'Booked'].map(w => `<button class="${r.wishlist === w ? 'on' : ''}" data-act="wstatus" data-id="${esc(id)}" data-v="${w}">${w}</button>`).join('')}</div>` : ''}
     ${infoHtml(r)}
     ${bookingNoteHtml(r)}
     ${myNotesHtml(r)}
@@ -948,8 +996,8 @@ function bookText(r, d) {
 function instinctText(r, d) {
   const day = parseYmd(d.date).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
   const who = [S.settings.name, S.settings.email, S.settings.phone].filter(Boolean).join(', ');
-  const link = safeUrl(r.bookingLink) || safeUrl(r.website);
-  return `Please book a table for ${d.party} at ${r.name}${r.area || r.city ? ` (${[r.area, r.city].filter(Boolean).join(', ')})` : ''} on ${day} at ${d.time}.${who ? ` Booking under: ${who}.` : ''}${link ? ` Booking page: ${link}` : ''} If it asks for a card or a deposit, tell me before you book. If that time is not free, tell me the nearest options and do not book.${d.note ? ` Note for the restaurant: ${d.note}` : ''}`;
+  const link = safeUrl(r.bookingLink) || safeUrl(r.website), exact = exactMapUrl(r);
+  return `Please book a table for ${d.party} at ${r.name}${r.area || r.city ? ` (${[r.area, r.city].filter(Boolean).join(', ')})` : ''} on ${day} at ${d.time}.${who ? ` Booking under: ${who}.` : ''}${link ? ` Booking page: ${link}` : ''}${exact ? `\nExact place: ${exact}\n` : ' '}Use my saved card if required. You can book without asking if the deposit or cancellation/no-show guarantee is €50 per person or less. Ask me before booking if it's higher. If my requested time isn't free, send me the nearest options and don't book.${d.note ? ` Note for the restaurant: ${d.note}` : ''}`;
 }
 function readBook() {
   return { date: $('bkDate').value, time: $('bkTime').value, party: Math.max(1, Math.min(20, parseInt($('bkParty').dataset.v, 10) || 2)), note: $('bkNote').value.trim().slice(0, 200) };
@@ -983,7 +1031,9 @@ function bookSummary(d) { return `${dateLabel(d.date)} · ${d.time} · ${d.party
 function updateMsg(id) {
   const r = find(id), d = readBook(); if (!r || !d.date || !d.time) return;
   const t = instinctText(r, d);
-  $('bkMsg').textContent = t;
+  const exact = exactMapUrl(r), mark = exact && `Exact place: ${exact}`;
+  const i = mark ? t.indexOf(mark) : -1;
+  $('bkMsg').innerHTML = i < 0 ? esc(t) : esc(t.slice(0, i)) + `<span class="exact-msg">${esc(mark)}</span>` + esc(t.slice(i + mark.length));
   const pk = $('bkMsgPeek'); if (pk) { const cut = t.length > 70 ? t.slice(0, t.lastIndexOf(' ', 70)) + '\u2026' : t; pk.textContent = cut; }
   const c = $('bkCarry'); if (!c) return;
   const { url, carries } = bookingUrl(r, d);
@@ -1066,9 +1116,11 @@ function openEdit(id) {
     <span class="lbl">Have you been?</span>${sel('e_wishlist', [['', 'Yes, I have been'], ['Want to try', 'Not yet: want to try'], ['Booked', 'Not yet: booked']], r.wishlist || '')}
     <label class="lbl" for="e_name">Name</label><input class="field" id="e_name" value="${esc(r.name)}" autocomplete="off">
     <span class="lbl">City</span>${sel('e_city', CITIES, r.city)}
-    <label class="lbl" for="e_why">Why / who recommended it</label><input class="field" id="e_why" value="${esc(r.why || '')}" placeholder="e.g. Ana said the tasting menu is great" autocomplete="off" maxlength="500">
+    <label class="lbl" for="e_why">Why it’s on your list (kept out of sharing)</label><input class="field" id="e_why" value="${esc(r.why || '')}" placeholder="e.g. Great lunch menu" autocomplete="off" maxlength="500">
     ${txt('e_area', 'Area', r.area, 'Llafranc')}${txt('e_cuisine', 'Cuisine', r.cuisine, 'Japanese')}
     ${txt('e_address', 'Address', r.address || '', 'Street, number, postcode, town')}
+    ${txt('e_exactMap', 'Exact Google Maps place (optional)', exactMapUrl(r), 'Paste a verified Google Maps place link', 'url')}
+    <p class="mu" style="margin:0 0 8px">Use the pin for this venue, not a name search or directions. Opening Maps from this card uses that pin.</p>
     ${txt('e_website', 'Website', r.website, 'https://…', 'url')}${txt('e_phone', 'Phone', r.phone, '+34 …', 'tel')}
     <label class="lbl" for="e_hours">Opening hours</label><textarea class="field" id="e_hours" rows="3" placeholder="Tue-Sat 13:30-16:00, 20:30-23:30. Closed Sun and Mon.">${esc(r.hours || '')}</textarea>
     <details class="more"><summary>Booking and other details</summary>
@@ -1088,6 +1140,11 @@ function openEdit(id) {
 async function saveEdit(id) {
   const g = k => $('e_' + k).value.trim();
   const next = {}; for (const k of FIELDS) next[k] = g(k);
+  const exact = g('exactMap');
+  if (exact && !exactMapUrl({ exactMap: exact })) { toast('Use a specific Google Maps place link, not a search or directions link.'); return; }
+  const prevMap = id ? exactMapUrl(find(id) || {}) : '';
+  const nextMap = exactMapUrl({ exactMap: exact });
+  if (nextMap !== prevMap) next.exactMap = nextMap;
   const cardSel = $('e_card').value, cardWas = id ? cardOf(find(id) || {}) : null;
   if (!id || cardSel !== cardWas) next.card = CARD_WRITE[cardSel] || 'Unknown';
   next.meals = [...document.querySelectorAll('input[name=e_meal]:checked')].map(x => x.value);
@@ -1097,8 +1154,19 @@ async function saveEdit(id) {
     const r = find(id), diff = {};
     for (const k of [...FIELDS, 'meals', 'tags']) if (JSON.stringify(next[k]) !== JSON.stringify(r[k] ?? (k === 'meals' || k === 'tags' ? [] : ''))) diff[k] = next[k];
     if (next.card !== undefined) diff.card = next.card;
+    if (next.exactMap !== undefined) diff.exactMap = next.exactMap;
     if (!Object.keys(diff).length) { openRestaurant(id); return; }
-    await upd(id, diff); openRestaurant(id); render();
+    if (connected() && ('exactMap' in diff || ['name', 'city', 'address'].some(k => k in diff))) {
+      try {
+        const out = await post('/api/restaurants/update', { id, fields: diff });
+        Object.assign(find(id) || r, out.restaurant, { _syncAt: Date.now() });
+        await save();
+      } catch (e) { toast('Could not save these venue details: ' + e.message); return; }
+    } else {
+      if (!connected() && prevMap && !('exactMap' in diff) && ['name', 'city', 'address'].some(k => k in diff)) diff.exactMap = '';
+      await upd(id, diff);
+    }
+    openRestaurant(id); render();
     return;
   }
   if (!next.wishlist) delete next.wishlist; // keeps normal adds working before the Wishlist column exists in Notion
@@ -1119,7 +1187,20 @@ const SHARE_TXT = {
   de: { intro: 'Meine Restaurant-Tipps 🍽', wish: '🔖 Steht noch auf meiner Liste', cities: { Vienna: 'Wien' } },
 };
 const LANGS = [['en', 'English'], ['es', 'Español'], ['de', 'Deutsch']];
-const mapsUrl = r => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(r.address ? [r.name, r.address].join(' ') : [r.name, r.area, r.city].filter(Boolean).join(' '));
+function exactMapUrl(r) {
+  try {
+    const u = new URL(r.exactMap || '');
+    if (u.protocol !== 'https:' || u.username || u.password || u.port || u.href.length > 1800 || !/^(?:(?:www|maps)\.)?google\.(?:com|es|at|co\.uk|de|fr|it|pt|ch|nl)$/.test(u.hostname)) return '';
+    const id = u.searchParams.get('query_place_id') || (u.searchParams.get('q') || '').match(/^place_id:([\w-]+)$/)?.[1];
+    if (/^[A-Za-z0-9_-]{15,200}$/.test(id || '') && /^\/(?:maps(?:\/search)?|search)\/?$/.test(u.pathname)) return 'https://www.google.com/maps/search/?' + new URLSearchParams({ api: '1', query: (u.searchParams.get('query') || 'Place').slice(0, 150), query_place_id: id });
+    const cid = u.searchParams.get('cid') || u.searchParams.get('ludocid');
+    if (/^\d{5,25}$/.test(cid || '') && /^\/(?:maps|search)\/?$/.test(u.pathname)) return 'https://www.google.com/maps?cid=' + cid;
+    const f = u.pathname.match(/\/data=.*?!1s0x[0-9a-f]+:0x([0-9a-f]+)(?=[!/?]|$)/i);
+    if (/^\/maps\/place\//.test(u.pathname) && f) return 'https://www.google.com/maps?cid=' + BigInt('0x' + f[1]).toString();
+  } catch { /* invalid URL */ }
+  return '';
+}
+const mapsUrl = r => exactMapUrl(r) || 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(r.address ? [r.name, r.address].join(' ') : [r.name, r.area, r.city].filter(Boolean).join(' '));
 let shareSel = new Set(), shareWish = false;
 
 function shareText() {
@@ -1129,7 +1210,7 @@ function shareText() {
   const line = (r, withCity) => {
     const head = [withCity ? cname(r.city) : '', r.area, r.cuisine, r.price].filter(Boolean).join(', ');
     const out = [`• ${r.name}${head ? ` (${head})` : ''}`];
-    const note = [r.wishlist ? r.why : '', r.myNotes].filter(Boolean).join(' — ');
+    const note = r.myNotes || ''; // Do not share legacy 'Why / recommended by' text or private recommendations.
     if (o.notes && note) out.push('  ' + note);
     if (o.map && r.address) out.push('  ' + r.address);
     if (o.web && safeUrl(r.website)) out.push('  ' + r.website);
@@ -1357,6 +1438,16 @@ const ACT = {
       delete S.tombs.restaurants[id]; S.restaurants.push(r); save(); render();
       if (real) { try { await post('/api/restaurants/archive', { id, archived: false }); } catch (e) { toast('Restored here, but Notion did not take it back: ' + e.message); } }
     });
+  },
+  'rec-add': el => openRecommendation(el.dataset.id),
+  'rec-save': el => {
+    const name = $('recName').value.trim(), raw = $('recRating').value, rating = raw === '' ? null : Number(raw);
+    if (!name || $('recRating').validity.badInput || (rating !== null && (!Number.isInteger(rating) || rating < 1 || rating > 10))) { toast('Enter a name and, if known, a whole-number rating from 1 to 10.'); return; }
+    writeRecommendation(el.dataset.id, { action: 'add', name, rating });
+  },
+  'rec-remove': el => {
+    const id = el.dataset.id, entry = (privateRecs[recKey(id)] || []).find(x => x.id === el.dataset.rec);
+    if (entry && window.confirm(`Remove the recommendation by ${entry.name}?`)) writeRecommendation(id, { action: 'remove', id: entry.id });
   },
   share: el => openShare(el.dataset.id),
   shpreset: el => {
